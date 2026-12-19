@@ -1,0 +1,148 @@
+name: Android CI and Play release
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.38.0'
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Analyze, test and build debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - name: Install dependencies
+        run: flutter pub get
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-dependency-lock
+          path: pubspec.lock
+          if-no-files-found: error
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+      - name: Run game tests
+        run: flutter test
+      - name: Build debug APK
+        run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dino-run-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+
+  release:
+    name: Sign AAB and optionally submit to Google Play
+    needs: verify
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (vars.PLAY_BUILD_ENABLED == 'true' || vars.PLAY_RELEASE_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: google-play
+    env:
+      ANDROID_APPLICATION_ID: com.dinorun.manikanta
+      PLAY_RELEASE_ENABLED: ${{ vars.PLAY_RELEASE_ENABLED }}
+      PLAY_TRACK: ${{ vars.PLAY_TRACK }}
+      PLAY_VERSION_CODE_BASE: ${{ vars.PLAY_VERSION_CODE_BASE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - uses: ruby/setup-ruby@v1
+        if: vars.PLAY_RELEASE_ENABLED == 'true'
+        with:
+          ruby-version: '3.3'
+      - name: Install Fastlane
+        if: vars.PLAY_RELEASE_ENABLED == 'true'
+        run: gem install fastlane -v 2.228.0 --no-document
+      - name: Resolve version and validate release configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ANDROID_APPLICATION_ID" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]
+          if [[ "$PLAY_RELEASE_ENABLED" == true ]]; then
+            [[ "$PLAY_TRACK" == internal || "$PLAY_TRACK" == production ]]
+          fi
+          BASE="${PLAY_VERSION_CODE_BASE:-10000}"
+          [[ "$BASE" =~ ^[0-9]{1,9}$ ]]
+          VERSION_CODE=$((10#$BASE + GITHUB_RUN_NUMBER))
+          (( VERSION_CODE > 0 && VERSION_CODE <= 2100000000 ))
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: flutter-dependency-lock
+          path: .
+      - name: Restore tested dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Create signed bundle
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing signing keystore}"
+          : "${ANDROID_STORE_PASSWORD:?Missing store password}"
+          : "${ANDROID_KEY_ALIAS:?Missing key alias}"
+          : "${ANDROID_KEY_PASSWORD:?Missing key password}"
+          umask 077
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/dino-upload.jks"
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          flutter build appbundle --release --no-pub --build-number="$VERSION_CODE"
+          jarsigner -verify build/app/outputs/bundle/release/app-release.aab
+          keytool -printcert -jarfile build/app/outputs/bundle/release/app-release.aab > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dino-run-signed-aab-${{ env.VERSION_CODE }}
+          path: build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+      - name: Submit release
+        if: vars.PLAY_RELEASE_ENABLED == 'true'
+        shell: bash
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          : "${PLAY_SERVICE_ACCOUNT_JSON:?Missing Play API credentials}"
+          umask 077
+          KEY_FILE="$RUNNER_TEMP/play-service-account.json"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > "$KEY_FILE"
+          fastlane supply --json_key "$KEY_FILE" \
+            --package_name "$ANDROID_APPLICATION_ID" \
+            --aab build/app/outputs/bundle/release/app-release.aab \
+            --track "$PLAY_TRACK" --release_status completed \
+            --skip_upload_metadata true --skip_upload_images true \
+            --skip_upload_screenshots true --skip_upload_changelogs true
