@@ -1,4 +1,4 @@
-package com.example.dino_run
+package com.dinorun.manikanta
 
 import io.flutter.embedding.android.FlutterActivity
 
