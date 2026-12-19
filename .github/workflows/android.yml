@@ -36,6 +36,11 @@ jobs:
           channel: stable
       - name: Install dependencies
         run: flutter pub get
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-dependency-lock
+          path: pubspec.lock
+          if-no-files-found: error
       - name: Analyze
         run: flutter analyze --no-fatal-infos
       - name: Run game tests
@@ -87,8 +92,12 @@ jobs:
           VERSION_CODE=$((10#$BASE + GITHUB_RUN_NUMBER))
           (( VERSION_CODE > 0 && VERSION_CODE <= 2100000000 ))
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-      - name: Install dependencies
-        run: flutter pub get
+      - uses: actions/download-artifact@v4
+        with:
+          name: flutter-dependency-lock
+          path: .
+      - name: Restore tested dependencies
+        run: flutter pub get --enforce-lockfile
       - name: Create signed bundle
         shell: bash
         env:
@@ -106,8 +115,9 @@ jobs:
           export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/dino-upload.jks"
           trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
-          flutter build appbundle --release --build-number="$VERSION_CODE"
+          flutter build appbundle --release --no-pub --build-number="$VERSION_CODE"
           jarsigner -verify build/app/outputs/bundle/release/app-release.aab
+          keytool -printcert -jarfile build/app/outputs/bundle/release/app-release.aab > /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: dino-run-signed-aab-${{ env.VERSION_CODE }}
