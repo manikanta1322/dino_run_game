@@ -6,8 +6,8 @@ This repository's existing Flutter game is on `dev`. The automation does not cha
 
 - Feature branch -> pull request into `dev`: analyzes Dart, runs the game-model regression tests, builds a debug APK and retains it in Actions.
 - Merge `dev` into `main` **only after** reviewing and testing the game. At setup, `main` contained only a README.
-- Push/merge to `main`: checks run again. If all pass and the repository variable `PLAY_RELEASE_ENABLED` is true, a signed AAB is created and submitted via Fastlane to the configured Google Play track.
-- A workflow_dispatch on main is also supported; release stays disabled unless explicitly enabled.
+- Push/merge to `main`: checks run again. If all pass and `PLAY_BUILD_ENABLED=true`, a signed AAB is created. Submission via Fastlane occurs only when `PLAY_RELEASE_ENABLED=true` (which also enables the signed build).
+- A manual workflow_dispatch on main is supported for the initial signed AAB without Play credentials.
 - Do not put publishing credentials in workflow files or in GitHub issues. Pull request runs have no release job.
 
 ## Play prerequisites (one time)
@@ -16,7 +16,7 @@ This repository's existing Flutter game is on `dev`. The automation does not cha
 2. Complete applicable store listing, privacy policy, data safety, app content, ratings, testing and identity requirements; verify any mandatory closed testing.
 3. Enable the Google Play Android Developer API in Google Cloud, create a dedicated service account and invite it via Play Console Users and permissions, scoped to this app and the intended track.
 4. Use your existing upload keystore if one is registered. Otherwise generate a new upload key; keep an encrypted backup separately. Never put private keys in this public repository.
-5. Confirm the package, store listing and release policy. This workflow keeps the Android code namespace `com.example.dino_run` but allows the signed AAB application ID to be set from the Play app's package variable.
+5. The application ID and Android namespace are fixed at `com.dinorun.manikanta`. Make sure the Play Console app uses that same package. Google Play package names cannot be changed once associated with a published/uploaded app.
 6. Verify the API 36 build and 16 KB page-size compatibility, and smoke-test menu, start, jump, pause, resume, retry, audio, scoring, high-score persistence and landscape layout on real devices. CI model tests alone do not prove device compatibility.
 
 ## GitHub configuration
@@ -26,7 +26,7 @@ Repository → Settings → Secrets and variables → Actions → Variables:
 | Variable | Value |
 | --- | --- |
 | PLAY_RELEASE_ENABLED | false initially; true only to activate automated submissions |
-| PLAY_PACKAGE_NAME | Exact application ID from the Play app |
+| PLAY_BUILD_ENABLED | false initially; true to build a signed AAB without submitting it |
 | PLAY_TRACK | internal for first validation, production when eligible |
 | PLAY_VERSION_CODE_BASE | Nonnegative integer base greater than or equal to the greatest previously used Play version code; defaults to 10000 |
 
@@ -40,11 +40,25 @@ Repository → Settings → Environments → create `google-play` → Add enviro
 | ANDROID_KEY_PASSWORD | Upload private key password |
 | PLAY_SERVICE_ACCOUNT_JSON | Raw service-account credentials JSON |
 
-For a Windows developer, use PowerShell to encode the keystore **locally** and copy it into the secret field:
+## First upload key and signed AAB (Windows)
+
+In PowerShell, create the key outside the public project. Let keytool prompt for passwords interactively; do not pass real passwords as command-line arguments.
 
 ```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path .\upload-keystore.jks))) | Set-Clipboard
+New-Item -ItemType Directory -Force "$HOME\android-keys" | Out-Null
+Set-Location "$HOME\android-keys"
+keytool -genkeypair -v -keystore dino-upload.jks -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 -alias dino-upload
 ```
+
+Back up the JKS encrypted and record the passwords securely. To add the key to GitHub's secret field, encode it **locally** and copy it into the clipboard:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path .\dino-upload.jks))) | Set-Clipboard
+```
+
+Paste into ANDROID_KEYSTORE_BASE64, then clear the clipboard. Set the other three signing secrets using the alias `dino-upload` and your actual passwords. Do not share secrets in chat.
+
+Set PLAY_BUILD_ENABLED=true and PLAY_RELEASE_ENABLED=false. After CI passes and the feature PR is merged into dev and then main, run the workflow on main or push/merge a change to main. Download the signed AAB artifact and upload it in Play Console's chosen testing track. Complete initial account testing and review requirements. Only after app setup is complete, add PLAY_SERVICE_ACCOUNT_JSON, choose PLAY_TRACK, and enable PLAY_RELEASE_ENABLED.
 
 Keep the credentials private and rotate them if exposed. Scope the environment to `main`, protect `main` with required CI checks and pull requests, and allow only trusted maintainers to edit workflows. The release job never receives signing materials from PR builds. Review third-party Actions and consider pinning their commit SHAs.
 

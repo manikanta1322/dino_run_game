@@ -30,7 +30,7 @@ def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
 def hasReleaseSigning = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it }
 
 android {
-    namespace "com.example.dino_run"
+    namespace "com.dinorun.manikanta"
     compileSdkVersion 36
     ndkVersion flutter.ndkVersion
 
@@ -48,7 +48,7 @@ android {
     }
 
     defaultConfig {
-        applicationId(System.getenv("ANDROID_APPLICATION_ID") ?: "com.example.dino_run")
+        applicationId "com.dinorun.manikanta"
         minSdkVersion flutter.minSdkVersion
         targetSdkVersion 36
         versionCode flutterVersionCode.toInteger()

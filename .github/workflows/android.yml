@@ -54,14 +54,15 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Sign and submit to Google Play
+    name: Sign AAB and optionally submit to Google Play
     needs: verify
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.PLAY_RELEASE_ENABLED == 'true'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (vars.PLAY_BUILD_ENABLED == 'true' || vars.PLAY_RELEASE_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: google-play
     env:
-      ANDROID_APPLICATION_ID: ${{ vars.PLAY_PACKAGE_NAME }}
+      ANDROID_APPLICATION_ID: com.dinorun.manikanta
+      PLAY_RELEASE_ENABLED: ${{ vars.PLAY_RELEASE_ENABLED }}
       PLAY_TRACK: ${{ vars.PLAY_TRACK }}
       PLAY_VERSION_CODE_BASE: ${{ vars.PLAY_VERSION_CODE_BASE }}
     steps:
@@ -77,16 +78,20 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
       - uses: ruby/setup-ruby@v1
+        if: vars.PLAY_RELEASE_ENABLED == 'true'
         with:
           ruby-version: '3.3'
       - name: Install Fastlane
+        if: vars.PLAY_RELEASE_ENABLED == 'true'
         run: gem install fastlane -v 2.228.0 --no-document
       - name: Resolve version and validate release configuration
         shell: bash
         run: |
           set -euo pipefail
           [[ "$ANDROID_APPLICATION_ID" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]
-          [[ "$PLAY_TRACK" == internal || "$PLAY_TRACK" == production ]]
+          if [[ "$PLAY_RELEASE_ENABLED" == true ]]; then
+            [[ "$PLAY_TRACK" == internal || "$PLAY_TRACK" == production ]]
+          fi
           BASE="${PLAY_VERSION_CODE_BASE:-10000}"
           [[ "$BASE" =~ ^[0-9]{1,9}$ ]]
           VERSION_CODE=$((10#$BASE + GITHUB_RUN_NUMBER))
@@ -124,6 +129,7 @@ jobs:
           path: build/app/outputs/bundle/release/app-release.aab
           if-no-files-found: error
       - name: Submit release
+        if: vars.PLAY_RELEASE_ENABLED == 'true'
         shell: bash
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
